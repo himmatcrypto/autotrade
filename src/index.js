@@ -1,0 +1,356 @@
+const TelegramBot = require('node-telegram-bot-api');
+const config = require('./config');
+const { scanNseTop500, analyzeSingleStock } = require('./engine/scanner');
+const { calculateTradePlan, computeTrailingStop } = require('./engine/risk');
+const { fetchLatestNews } = require('./data/news');
+const { fetchYahooData } = require('./data/yahoo');
+const angelone = require('./broker/angelone');
+
+if (!config.telegramToken) {
+  console.error('ERROR: TELEGRAM_BOT_TOKEN is missing in .env file.');
+  process.exit(1);
+}
+
+const bot = new TelegramBot(config.telegramToken, { polling: true });
+
+// Active tracked trades: Map<chatId, Map<symbol, tradeState>>
+const trackedTrades = new Map();
+// Daily trade counter: Map<chatId, { date: string, count: number }>
+const dailyTradeCount = new Map();
+
+function getTodayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatPickMessage(pick, index) {
+  const { symbol, plan, yahoo, nse, google, news, reasons } = pick;
+  const sources = [];
+  if (yahoo) sources.push(`Yahoo: ₹${yahoo.lastPrice}`);
+  if (nse) sources.push(`NSE: ₹${nse.lastPrice}`);
+  if (google) sources.push(`Google: ₹${google.lastPrice}`);
+
+  const lines = [
+    `*#${index + 1} ${symbol}* (Score: ${pick.score})`,
+    `• *Side:* ${plan.side} | *Entry:* ₹${plan.entryPrice}`,
+    `• *Qty (₹${config.capitalInr} cap):* ${plan.qty} shares (₹${plan.deployedCapital})`,
+    `• *Stop Loss (-${config.stopLossPct}%):* ₹${plan.stopLoss} (Max Loss: ₹${plan.maxLossInr})`,
+    `• *Target (+${config.targetPct}%):* ₹${plan.target} (Max Profit: ₹${plan.maxProfitInr})`,
+    `• *Sources:* ${sources.join(' | ')}`,
+    `• *News Sentiment:* ${news.sentimentLabel} (${news.articles.length} articles)`,
+    `• *Signals:* ${reasons.slice(0, 3).join(', ') || 'Momentum'}`,
+    `👉 Track live: \`/track ${symbol} ${plan.entryPrice}\``,
+  ];
+  return lines.join('\n');
+}
+
+bot.onText(/\/start|\/help/, (msg) => {
+  const helpText = [
+    `📈 *NSE Top 500 Intraday Bot*`,
+    `Capital: *₹${config.capitalInr}* | SL: *${config.stopLossPct}%* | Target: *${config.targetPct}%* | *Trailing SL*`,
+    ``,
+    `*Commands:*`,
+    `/scan — Scan NSE Top 500 (Yahoo + Google + NSE + News) for top intraday setups`,
+    `/analyze <SYMBOL> — Deep-dive on a stock (e.g. \`/analyze RELIANCE\`)`,
+    `/news [SYMBOL] — Latest market or stock news with sentiment`,
+    `/track <SYMBOL> <ENTRY> — Track a ₹${config.capitalInr} trade with live Trailing SL alerts`,
+    `/positions — View active tracked trades & live P&L`,
+    `/stoptrack <SYMBOL> — Stop tracking a trade`,
+  ].join('\n');
+  bot.sendMessage(msg.chat.id, helpText, { parse_mode: 'Markdown' });
+});
+
+bot.onText(/\/scan/, async (msg) => {
+  const chatId = msg.chat.id;
+  const statusMsg = await bot.sendMessage(
+    chatId,
+    `🔍 Scanning NSE Top ${config.maxScanStocks} stocks across Yahoo Finance, NSE India, Google Finance & News...\nThis may take 20-40 seconds.`
+  );
+
+  try {
+    const { scannedCount, picks } = await scanNseTop500((done, total) => {
+      bot.editMessageText(
+        `🔍 Scanning NSE Top ${total} stocks... (${done}/${total} checked)`,
+        { chat_id: chatId, message_id: statusMsg.message_id }
+      ).catch(() => {});
+    });
+
+    if (picks.length === 0) {
+      return bot.sendMessage(chatId, `Scanned ${scannedCount} stocks. No strong intraday setups found right now.`);
+    }
+
+    const header = `✅ *Scanned ${scannedCount} NSE Stocks — Top ${picks.length} Intraday Setups (₹${config.capitalInr} Capital)*\n\n`;
+    const body = picks.map((p, i) => formatPickMessage(p, i)).join('\n\n');
+    const footer = `\n\n_Trailing SL: +1% -> Breakeven | +2% -> +1% | +3% -> +2%_`;
+
+    const inlineKeyboard = picks.map((p) => [
+      { text: `🟢 BUY ${p.symbol} (${p.plan.qty} qty)`, callback_data: `BUY|${p.symbol}|${p.plan.qty}|${p.plan.entryPrice}` },
+      { text: `🎯 Track ${p.symbol}`, callback_data: `TRACK|${p.symbol}|${p.plan.entryPrice}` },
+    ]);
+
+    await bot.sendMessage(chatId, header + body + footer, {
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: inlineKeyboard },
+    });
+  } catch (err) {
+    bot.sendMessage(chatId, `❌ Scan failed: ${err.message}`);
+  }
+});
+
+bot.onText(/\/analyze\s+([A-Za-z0-9&-]+)/, async (msg, match) => {
+  const chatId = msg.chat.id;
+  const symbol = match[1].toUpperCase();
+  await bot.sendMessage(chatId, `🔎 Analyzing *${symbol}* across Yahoo, NSE, Google & News...`, { parse_mode: 'Markdown' });
+
+  const data = await analyzeSingleStock(symbol);
+  if (!data) {
+    return bot.sendMessage(chatId, `❌ Could not find data for *${symbol}*. Check the NSE symbol.`, { parse_mode: 'Markdown' });
+  }
+
+  const fakePick = { ...data, score: data.reasons.length * 20 + data.news.sentimentScore * 5 };
+  const text = formatPickMessage(fakePick, 0);
+  bot.sendMessage(chatId, text, {
+    parse_mode: 'Markdown',
+    reply_markup: {
+      inline_keyboard: [[
+        { text: `🟢 One-Click BUY ${data.symbol} (${data.plan.qty} qty)`, callback_data: `BUY|${data.symbol}|${data.plan.qty}|${data.plan.entryPrice}` },
+        { text: `🎯 Track Only`, callback_data: `TRACK|${data.symbol}|${data.plan.entryPrice}` },
+      ]],
+    },
+  });
+});
+
+bot.onText(/\/cancel\s+([A-Za-z0-9_-]+)/, async (msg, match) => {
+  const chatId = msg.chat.id;
+  const orderId = match[1];
+  try {
+    await angelone.cancelOrder(orderId);
+    bot.sendMessage(chatId, `✅ Order *${orderId}* cancelled on Angel One.`, { parse_mode: 'Markdown' });
+  } catch (err) {
+    bot.sendMessage(chatId, `❌ Cancel failed: ${err.message}`);
+  }
+});
+
+// Handle One-Click BUY, Track, and Cancel inline buttons
+bot.on('callback_query', async (query) => {
+  const chatId = query.message.chat.id;
+  const parts = (query.data || '').split('|');
+  const action = parts[0];
+
+  await bot.answerCallbackQuery(query.id);
+
+  if (action === 'BUY') {
+    const [, symbol, qtyStr, entryStr] = parts;
+    const qty = Number(qtyStr);
+    const entryPrice = Number(entryStr);
+
+    const today = getTodayStr();
+    const counter = dailyTradeCount.get(chatId) || { date: today, count: 0 };
+    if (counter.date !== today) {
+      counter.date = today;
+      counter.count = 0;
+    }
+    if (counter.count >= config.maxTradesPerDay) {
+      return bot.sendMessage(chatId, `⚠️ Daily limit reached: Max *${config.maxTradesPerDay} trades/day*.`, { parse_mode: 'Markdown' });
+    }
+
+    try {
+      const order = await angelone.placeIntradayOrder({ symbol, side: 'BUY', qty });
+      counter.count += 1;
+      dailyTradeCount.set(chatId, counter);
+
+      const plan = calculateTradePlan(entryPrice, 'BUY');
+      if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
+      trackedTrades.get(chatId).set(symbol, {
+        symbol,
+        entryPrice,
+        qty: plan.qty,
+        stopLoss: plan.stopLoss,
+        target: plan.target,
+        peakPrice: entryPrice,
+        side: 'BUY',
+      });
+
+      return bot.sendMessage(
+        chatId,
+        `✅ *Angel One Order Placed!*\n• Symbol: *${order.tradingsymbol}* | Qty: *${order.qty}*\n• Order ID: \`${order.orderId}\`\n• SL: ₹${plan.stopLoss} | Target: ₹${plan.target}\n• Trailing SL is now *ACTIVE*.`,
+        {
+          parse_mode: 'Markdown',
+          reply_markup: {
+            inline_keyboard: [[
+              { text: `❌ Cancel Order (${order.orderId})`, callback_data: `CANCEL|${order.orderId}` },
+            ]],
+          },
+        }
+      );
+    } catch (err) {
+      return bot.sendMessage(chatId, `❌ Angel One Order Failed: ${err.message}`);
+    }
+  }
+
+  if (action === 'CANCEL') {
+    const orderId = parts[1];
+    try {
+      await angelone.cancelOrder(orderId);
+      return bot.sendMessage(chatId, `✅ Order *${orderId}* cancelled on Angel One.`, { parse_mode: 'Markdown' });
+    } catch (err) {
+      return bot.sendMessage(chatId, `❌ Cancel failed: ${err.message}`);
+    }
+  }
+
+  if (action === 'TRACK') {
+    const [, symbol, entryStr] = parts;
+    const entryPrice = Number(entryStr);
+    const plan = calculateTradePlan(entryPrice, 'BUY');
+    if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
+    trackedTrades.get(chatId).set(symbol, {
+      symbol,
+      entryPrice,
+      qty: plan.qty,
+      stopLoss: plan.stopLoss,
+      target: plan.target,
+      peakPrice: entryPrice,
+      side: 'BUY',
+    });
+    return bot.sendMessage(
+      chatId,
+      `🎯 *Tracking ${symbol}* (Entry: ₹${entryPrice} | SL: ₹${plan.stopLoss} | Target: ₹${plan.target})`,
+      { parse_mode: 'Markdown' }
+    );
+  }
+});
+
+bot.onText(/\/news(?:\s+([A-Za-z0-9&-]+))?/, async (msg, match) => {
+  const chatId = msg.chat.id;
+  const symbol = match[1] ? match[1].toUpperCase() : '';
+  const { articles, sentimentLabel } = await fetchLatestNews(symbol, 5);
+
+  if (articles.length === 0) {
+    return bot.sendMessage(chatId, `No recent news found${symbol ? ` for ${symbol}` : ''}.`);
+  }
+
+  const lines = [
+    `📰 *Latest News${symbol ? ` — ${symbol}` : ' — Indian Market'}* (Sentiment: *${sentimentLabel}*)`,
+    '',
+    ...articles.map((a, i) => `${i + 1}. [${a.sentiment}] ${a.title}`),
+  ];
+  bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'Markdown' });
+});
+
+bot.onText(/\/track\s+([A-Za-z0-9&-]+)\s+([0-9]+(?:\.[0-9]+)?)/, (msg, match) => {
+  const chatId = msg.chat.id;
+  const symbol = match[1].toUpperCase();
+  const entryPrice = parseFloat(match[2]);
+
+  if (Number.isNaN(entryPrice) || entryPrice <= 0) {
+    return bot.sendMessage(chatId, '❌ Invalid entry price.');
+  }
+
+  const today = getTodayStr();
+  const counter = dailyTradeCount.get(chatId) || { date: today, count: 0 };
+  if (counter.date !== today) {
+    counter.date = today;
+    counter.count = 0;
+  }
+  if (counter.count >= config.maxTradesPerDay) {
+    return bot.sendMessage(
+      chatId,
+      `⚠️ Daily limit reached: Maximum *${config.maxTradesPerDay} trades per day* allowed.`,
+      { parse_mode: 'Markdown' }
+    );
+  }
+  counter.count += 1;
+  dailyTradeCount.set(chatId, counter);
+
+  const plan = calculateTradePlan(entryPrice, 'BUY');
+  if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
+
+  trackedTrades.get(chatId).set(symbol, {
+    symbol,
+    entryPrice,
+    qty: plan.qty,
+    stopLoss: plan.stopLoss,
+    target: plan.target,
+    peakPrice: entryPrice,
+    side: 'BUY',
+  });
+
+  bot.sendMessage(
+    chatId,
+    `🎯 *Tracking ${symbol}*\n• Entry: ₹${entryPrice} | Qty: ${plan.qty} (₹${plan.deployedCapital})\n• Initial SL (-${config.stopLossPct}%): ₹${plan.stopLoss}\n• Target (+${config.targetPct}%): ₹${plan.target}\n• Trailing SL is *ACTIVE* (checking every 30s).`,
+    { parse_mode: 'Markdown' }
+  );
+});
+
+bot.onText(/\/positions/, async (msg) => {
+  const chatId = msg.chat.id;
+  const userTrades = trackedTrades.get(chatId);
+  if (!userTrades || userTrades.size === 0) {
+    return bot.sendMessage(chatId, '📭 No active tracked trades. Use `/track SYMBOL ENTRY` to start.', { parse_mode: 'Markdown' });
+  }
+
+  const lines = ['📊 *Active Tracked Positions:*', ''];
+  for (const trade of userTrades.values()) {
+    const y = await fetchYahooData(trade.symbol);
+    const ltp = y ? y.lastPrice : trade.entryPrice;
+    const pnl = ((ltp - trade.entryPrice) * trade.qty).toFixed(2);
+    const pnlPct = (((ltp - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2);
+    lines.push(
+      `• *${trade.symbol}*: LTP ₹${ltp} (${pnlPct}%) | P&L: ₹${pnl} | SL: ₹${trade.stopLoss} | Target: ₹${trade.target}`
+    );
+  }
+  bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'Markdown' });
+});
+
+bot.onText(/\/stoptrack\s+([A-Za-z0-9&-]+)/, (msg, match) => {
+  const chatId = msg.chat.id;
+  const symbol = match[1].toUpperCase();
+  const userTrades = trackedTrades.get(chatId);
+  if (userTrades && userTrades.delete(symbol)) {
+    return bot.sendMessage(chatId, `🛑 Stopped tracking *${symbol}*.`, { parse_mode: 'Markdown' });
+  }
+  bot.sendMessage(chatId, `ℹ️ *${symbol}* was not being tracked.`, { parse_mode: 'Markdown' });
+});
+
+// Background Trailing Stop Loss & Target Monitor (every 30 seconds)
+setInterval(async () => {
+  for (const [chatId, userTrades] of trackedTrades.entries()) {
+    for (const [symbol, trade] of userTrades.entries()) {
+      const y = await fetchYahooData(symbol);
+      if (!y) continue;
+      const ltp = y.lastPrice;
+
+      if (ltp > trade.peakPrice) {
+        trade.peakPrice = ltp;
+        const newSl = computeTrailingStop(trade.entryPrice, trade.stopLoss, trade.peakPrice, trade.side);
+        if (newSl > trade.stopLoss) {
+          trade.stopLoss = newSl;
+          bot.sendMessage(
+            chatId,
+            `🔄 *Trailing SL Updated for ${symbol}*\nLTP: ₹${ltp} | New SL: *₹${newSl}*`,
+            { parse_mode: 'Markdown' }
+          );
+        }
+      }
+
+      if (ltp >= trade.target) {
+        const profit = ((ltp - trade.entryPrice) * trade.qty).toFixed(2);
+        bot.sendMessage(
+          chatId,
+          `🎉 *TARGET HIT for ${symbol}!*\nLTP: ₹${ltp} | Profit: *₹${profit}* (+${config.targetPct}%)`,
+          { parse_mode: 'Markdown' }
+        );
+        userTrades.delete(symbol);
+      } else if (ltp <= trade.stopLoss) {
+        const pnl = ((ltp - trade.entryPrice) * trade.qty).toFixed(2);
+        bot.sendMessage(
+          chatId,
+          `🛑 *STOP LOSS HIT for ${symbol}*\nLTP: ₹${ltp} | P&L: *₹${pnl}*`,
+          { parse_mode: 'Markdown' }
+        );
+        userTrades.delete(symbol);
+      }
+    }
+  }
+}, 30000);
+
+console.log('🤖 NSE Intraday Telegram Bot is running...');
