@@ -177,6 +177,7 @@ bot.on('callback_query', async (query) => {
       if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
       trackedTrades.get(chatId).set(symbol, {
         symbol,
+        orderId: order.orderId,
         entryPrice,
         qty: plan.qty,
         stopLoss: plan.stopLoss,
@@ -204,6 +205,27 @@ bot.on('callback_query', async (query) => {
       return bot.sendMessage(chatId, `✅ Order ${orderId} cancelled on Angel One.`);
     }
 
+    if (action === 'TRAIL') {
+      const symbol = parts[1];
+      const userTrades = trackedTrades.get(chatId);
+      const trade = userTrades?.get(symbol);
+      if (!trade) {
+        return bot.sendMessage(chatId, `ℹ️ ${symbol} is not in active orders.`);
+      }
+      const y = await fetchYahooData(symbol);
+      const ltp = y ? y.lastPrice : trade.entryPrice;
+      const isBuy = trade.side !== 'SELL';
+      const newPeak = isBuy ? Math.max(trade.peakPrice, ltp) : Math.min(trade.peakPrice, ltp);
+      trade.peakPrice = newPeak;
+      const newSl = computeTrailingStop(trade.entryPrice, trade.stopLoss, newPeak, trade.side);
+      const tightened = isBuy ? newSl > trade.stopLoss : newSl < trade.stopLoss;
+      if (tightened) {
+        trade.stopLoss = newSl;
+        return bot.sendMessage(chatId, `🔄 Trailing SL tightened for ${symbol} (${trade.side})!\nLTP: ₹${ltp} | New SL: ₹${newSl}`);
+      }
+      return bot.sendMessage(chatId, `ℹ️ ${symbol} LTP ₹${ltp} has not crossed the next Trailing SL milestone yet. Current SL: ₹${trade.stopLoss}`);
+    }
+
     if (action === 'TRACK') {
       const [, symbol, entryStr, side = 'BUY'] = parts;
       const entryPrice = Number(entryStr);
@@ -211,6 +233,7 @@ bot.on('callback_query', async (query) => {
       if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
       trackedTrades.get(chatId).set(symbol, {
         symbol,
+        orderId: order.orderId,
         entryPrice,
         qty: plan.qty,
         stopLoss: plan.stopLoss,
@@ -291,24 +314,44 @@ bot.onText(/\/track\s+([A-Za-z0-9&-]+)\s+([0-9]+(?:\.[0-9]+)?)/, (msg, match) =>
   );
 });
 
-bot.onText(/\/positions/, async (msg) => {
+bot.onText(/\/positions|\/orders/, async (msg) => {
   const chatId = msg.chat.id;
   const userTrades = trackedTrades.get(chatId);
   if (!userTrades || userTrades.size === 0) {
-    return bot.sendMessage(chatId, '📭 No active tracked trades. Use `/track SYMBOL ENTRY` to start.', { parse_mode: 'Markdown' });
+    return bot.sendMessage(chatId, '📭 No active orders. Use `/scan` or `/track SYMBOL ENTRY` to start.', { parse_mode: 'Markdown' });
   }
 
-  const lines = ['📊 *Active Tracked Positions:*', ''];
+  let totalExposure = 0;
+  let totalPnl = 0;
+  const lines = [`📊 *Total Active Orders: ${userTrades.size}*`, ''];
+  const inlineKeyboard = [];
+
   for (const trade of userTrades.values()) {
     const y = await fetchYahooData(trade.symbol);
     const ltp = y ? y.lastPrice : trade.entryPrice;
-    const pnl = ((ltp - trade.entryPrice) * trade.qty).toFixed(2);
-    const pnlPct = (((ltp - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2);
+    const isBuy = trade.side !== 'SELL';
+    const pnl = (isBuy ? ltp - trade.entryPrice : trade.entryPrice - ltp) * trade.qty;
+    const pnlPct = ((isBuy ? ltp - trade.entryPrice : trade.entryPrice - ltp) / trade.entryPrice) * 100;
+    totalExposure += trade.entryPrice * trade.qty;
+    totalPnl += pnl;
+
     lines.push(
-      `• *${trade.symbol}*: LTP ₹${ltp} (${pnlPct}%) | P&L: ₹${pnl} | SL: ₹${trade.stopLoss} | Target: ₹${trade.target}`
+      `• *${trade.symbol}* (${trade.side}) | Qty: ${trade.qty} | LTP: ₹${ltp} (${pnlPct.toFixed(2)}%) | P&L: ₹${pnl.toFixed(2)} | SL: ₹${trade.stopLoss} | TP: ₹${trade.target}`
     );
+
+    const row = [{ text: `🔄 Trail SL (${trade.symbol})`, callback_data: `TRAIL|${trade.symbol}` }];
+    if (trade.orderId) {
+      row.push({ text: `❌ Cancel (${trade.symbol})`, callback_data: `CANCEL|${trade.orderId}` });
+    }
+    inlineKeyboard.push(row);
   }
-  bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'Markdown' });
+
+  lines.push('', `💰 *Total Exposure:* ₹${totalExposure.toFixed(0)} | *Total P&L:* ₹${totalPnl.toFixed(2)}`);
+
+  bot.sendMessage(chatId, lines.join('\n'), {
+    parse_mode: 'Markdown',
+    reply_markup: { inline_keyboard: inlineKeyboard },
+  });
 });
 
 bot.onText(/\/stoptrack\s+([A-Za-z0-9&-]+)/, (msg, match) => {
