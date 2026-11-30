@@ -233,7 +233,6 @@ bot.on('callback_query', async (query) => {
       if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
       trackedTrades.get(chatId).set(symbol, {
         symbol,
-        orderId: order.orderId,
         entryPrice,
         qty: plan.qty,
         stopLoss: plan.stopLoss,
