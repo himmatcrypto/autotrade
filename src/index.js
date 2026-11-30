@@ -31,7 +31,7 @@ function formatPickMessage(pick, index) {
 
   const lines = [
     `*#${index + 1} ${symbol}* (Score: ${pick.score})`,
-    `• *Side:* ${plan.side} (5x MIS) | *Entry:* ₹${plan.entryPrice}`,
+    `• *Optimal LIMIT ${plan.side}:* ₹${plan.entryPrice} (5x MIS)`,
     `• *Qty (5x MIS ₹${config.capitalInr} exposure):* ${plan.qty} shares (₹${plan.deployedCapital})`,
     `• *Stop Loss (-${config.stopLossPct}%):* ₹${plan.stopLoss} (Max Loss: ₹${plan.maxLossInr})`,
     `• *Target (+${config.targetPct}%):* ₹${plan.target} (Max Profit: ₹${plan.maxProfitInr})`,
@@ -85,7 +85,7 @@ bot.onText(/\/scan/, async (msg) => {
     const inlineKeyboard = picks.map((p) => {
       const icon = p.plan.side === 'SELL' ? '🔴' : '🟢';
       return [
-        { text: `${icon} ${p.plan.side} ${p.symbol} (${p.plan.qty} qty)`, callback_data: `${p.plan.side}|${p.symbol}|${p.plan.qty}|${p.plan.entryPrice}` },
+        { text: `${icon} LIMIT ${p.plan.side} ${p.symbol} @ ₹${p.plan.entryPrice} (${p.plan.qty} qty)`, callback_data: `${p.plan.side}|${p.symbol}|${p.plan.qty}|${p.plan.entryPrice}` },
         { text: `🎯 Track ${p.symbol}`, callback_data: `TRACK|${p.symbol}|${p.plan.entryPrice}|${p.plan.side}` },
       ];
     });
