@@ -31,8 +31,8 @@ function formatPickMessage(pick, index) {
 
   const lines = [
     `*#${index + 1} ${symbol}* (Score: ${pick.score})`,
-    `• *Side:* ${plan.side} | *Entry:* ₹${plan.entryPrice}`,
-    `• *Qty (₹${config.capitalInr} cap):* ${plan.qty} shares (₹${plan.deployedCapital})`,
+    `• *Side:* ${plan.side} (5x MIS) | *Entry:* ₹${plan.entryPrice}`,
+    `• *Qty (5x MIS ₹${config.capitalInr} exposure):* ${plan.qty} shares (₹${plan.deployedCapital})`,
     `• *Stop Loss (-${config.stopLossPct}%):* ₹${plan.stopLoss} (Max Loss: ₹${plan.maxLossInr})`,
     `• *Target (+${config.targetPct}%):* ₹${plan.target} (Max Profit: ₹${plan.maxProfitInr})`,
     `• *Sources:* ${sources.join(' | ')}`,
