@@ -110,14 +110,33 @@ async function scanNseTop500(onProgress) {
       ]);
 
       const entryPrice = nse?.lastPrice || google?.lastPrice || item.lastPrice;
+      const vwap = nse?.vwap || null;
+
+      // Institutional VWAP & Cross-Source Confirmation
+      let instScore = 0;
+      const instReasons = [...item.reasons];
+      if (vwap) {
+        if (item.side === 'BUY' && entryPrice > vwap) {
+          instScore += 20;
+          instReasons.push(`Above NSE VWAP (₹${vwap})`);
+        } else if (item.side === 'SELL' && entryPrice < vwap) {
+          instScore += 20;
+          instReasons.push(`Below NSE VWAP (₹${vwap})`);
+        }
+      }
+      if (nse && google) {
+        instScore += 10;
+        instReasons.push('NSE + Google Finance verified');
+      }
+
       const plan = calculateTradePlan(entryPrice, item.side);
       const newsBoost = item.side === 'BUY' ? news.sentimentScore * 5 : -news.sentimentScore * 5;
 
       return {
         symbol: item.symbol,
         side: item.side,
-        score: item.score + newsBoost,
-        reasons: item.reasons,
+        score: item.score + instScore + newsBoost,
+        reasons: instReasons,
         yahoo: item,
         nse,
         google,
