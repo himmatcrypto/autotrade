@@ -82,10 +82,13 @@ bot.onText(/\/scan/, async (msg) => {
     const body = picks.map((p, i) => formatPickMessage(p, i)).join('\n\n');
     const footer = `\n\n_Trailing SL: +1% -> Breakeven | +2% -> +1% | +3% -> +2%_`;
 
-    const inlineKeyboard = picks.map((p) => [
-      { text: `🟢 BUY ${p.symbol} (${p.plan.qty} qty)`, callback_data: `BUY|${p.symbol}|${p.plan.qty}|${p.plan.entryPrice}` },
-      { text: `🎯 Track ${p.symbol}`, callback_data: `TRACK|${p.symbol}|${p.plan.entryPrice}` },
-    ]);
+    const inlineKeyboard = picks.map((p) => {
+      const icon = p.plan.side === 'SELL' ? '🔴' : '🟢';
+      return [
+        { text: `${icon} ${p.plan.side} ${p.symbol} (${p.plan.qty} qty)`, callback_data: `${p.plan.side}|${p.symbol}|${p.plan.qty}|${p.plan.entryPrice}` },
+        { text: `🎯 Track ${p.symbol}`, callback_data: `TRACK|${p.symbol}|${p.plan.entryPrice}|${p.plan.side}` },
+      ];
+    });
 
     await bot.sendMessage(chatId, header + body + footer, {
       parse_mode: 'Markdown',
@@ -108,12 +111,13 @@ bot.onText(/\/analyze\s+([A-Za-z0-9&-]+)/, async (msg, match) => {
 
   const fakePick = { ...data, score: data.reasons.length * 20 + data.news.sentimentScore * 5 };
   const text = formatPickMessage(fakePick, 0);
+  const icon = data.plan.side === 'SELL' ? '🔴' : '🟢';
   bot.sendMessage(chatId, text, {
     parse_mode: 'Markdown',
     reply_markup: {
       inline_keyboard: [[
-        { text: `🟢 One-Click BUY ${data.symbol} (${data.plan.qty} qty)`, callback_data: `BUY|${data.symbol}|${data.plan.qty}|${data.plan.entryPrice}` },
-        { text: `🎯 Track Only`, callback_data: `TRACK|${data.symbol}|${data.plan.entryPrice}` },
+        { text: `${icon} One-Click ${data.plan.side} ${data.symbol} (${data.plan.qty} qty)`, callback_data: `${data.plan.side}|${data.symbol}|${data.plan.qty}|${data.plan.entryPrice}` },
+        { text: `🎯 Track Only`, callback_data: `TRACK|${data.symbol}|${data.plan.entryPrice}|${data.plan.side}` },
       ]],
     },
   });
@@ -138,10 +142,11 @@ bot.on('callback_query', async (query) => {
 
   await bot.answerCallbackQuery(query.id);
 
-  if (action === 'BUY') {
+  if (action === 'BUY' || action === 'SELL') {
     const [, symbol, qtyStr, entryStr] = parts;
     const qty = Number(qtyStr);
     const entryPrice = Number(entryStr);
+    const side = action;
 
     const today = getTodayStr();
     const counter = dailyTradeCount.get(chatId) || { date: today, count: 0 };
@@ -154,11 +159,11 @@ bot.on('callback_query', async (query) => {
     }
 
     try {
-      const order = await angelone.placeIntradayOrder({ symbol, side: 'BUY', qty });
+      const order = await angelone.placeIntradayOrder({ symbol, side, qty });
       counter.count += 1;
       dailyTradeCount.set(chatId, counter);
 
-      const plan = calculateTradePlan(entryPrice, 'BUY');
+      const plan = calculateTradePlan(entryPrice, side);
       if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
       trackedTrades.get(chatId).set(symbol, {
         symbol,
@@ -167,12 +172,12 @@ bot.on('callback_query', async (query) => {
         stopLoss: plan.stopLoss,
         target: plan.target,
         peakPrice: entryPrice,
-        side: 'BUY',
+        side,
       });
 
       return bot.sendMessage(
         chatId,
-        `✅ *Angel One Order Placed!*\n• Symbol: *${order.tradingsymbol}* | Qty: *${order.qty}*\n• Order ID: \`${order.orderId}\`\n• SL: ₹${plan.stopLoss} | Target: ₹${plan.target}\n• Trailing SL is now *ACTIVE*.`,
+        `✅ *Angel One ${side} Order Placed!*\n• Symbol: *${order.tradingsymbol}* | Qty: *${order.qty}*\n• Order ID: \`${order.orderId}\`\n• SL: ₹${plan.stopLoss} | Target: ₹${plan.target}\n• Trailing SL is now *ACTIVE*.`,
         {
           parse_mode: 'Markdown',
           reply_markup: {
@@ -198,9 +203,9 @@ bot.on('callback_query', async (query) => {
   }
 
   if (action === 'TRACK') {
-    const [, symbol, entryStr] = parts;
+    const [, symbol, entryStr, side = 'BUY'] = parts;
     const entryPrice = Number(entryStr);
-    const plan = calculateTradePlan(entryPrice, 'BUY');
+    const plan = calculateTradePlan(entryPrice, side);
     if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
     trackedTrades.get(chatId).set(symbol, {
       symbol,
@@ -209,11 +214,11 @@ bot.on('callback_query', async (query) => {
       stopLoss: plan.stopLoss,
       target: plan.target,
       peakPrice: entryPrice,
-      side: 'BUY',
+      side,
     });
     return bot.sendMessage(
       chatId,
-      `🎯 *Tracking ${symbol}* (Entry: ₹${entryPrice} | SL: ₹${plan.stopLoss} | Target: ₹${plan.target})`,
+      `🎯 *Tracking ${symbol} (${side})* (Entry: ₹${entryPrice} | SL: ₹${plan.stopLoss} | Target: ₹${plan.target})`,
       { parse_mode: 'Markdown' }
     );
   }
@@ -319,32 +324,38 @@ setInterval(async () => {
       if (!y) continue;
       const ltp = y.lastPrice;
 
-      if (ltp > trade.peakPrice) {
+      const isBuy = trade.side !== 'SELL';
+      const favorableMove = isBuy ? ltp > trade.peakPrice : ltp < trade.peakPrice;
+
+      if (favorableMove) {
         trade.peakPrice = ltp;
         const newSl = computeTrailingStop(trade.entryPrice, trade.stopLoss, trade.peakPrice, trade.side);
-        if (newSl > trade.stopLoss) {
+        const tightened = isBuy ? newSl > trade.stopLoss : newSl < trade.stopLoss;
+        if (tightened) {
           trade.stopLoss = newSl;
           bot.sendMessage(
             chatId,
-            `🔄 *Trailing SL Updated for ${symbol}*\nLTP: ₹${ltp} | New SL: *₹${newSl}*`,
+            `🔄 *Trailing SL Updated for ${symbol} (${trade.side})*\nLTP: ₹${ltp} | New SL: *₹${newSl}*`,
             { parse_mode: 'Markdown' }
           );
         }
       }
 
-      if (ltp >= trade.target) {
-        const profit = ((ltp - trade.entryPrice) * trade.qty).toFixed(2);
+      const targetHit = isBuy ? ltp >= trade.target : ltp <= trade.target;
+      const slHit = isBuy ? ltp <= trade.stopLoss : ltp >= trade.stopLoss;
+      const pnl = ((isBuy ? ltp - trade.entryPrice : trade.entryPrice - ltp) * trade.qty).toFixed(2);
+
+      if (targetHit) {
         bot.sendMessage(
           chatId,
-          `🎉 *TARGET HIT for ${symbol}!*\nLTP: ₹${ltp} | Profit: *₹${profit}* (+${config.targetPct}%)`,
+          `🎉 *TARGET HIT for ${symbol} (${trade.side})!*\nLTP: ₹${ltp} | Profit: *₹${pnl}* (+${config.targetPct}%)`,
           { parse_mode: 'Markdown' }
         );
         userTrades.delete(symbol);
-      } else if (ltp <= trade.stopLoss) {
-        const pnl = ((ltp - trade.entryPrice) * trade.qty).toFixed(2);
+      } else if (slHit) {
         bot.sendMessage(
           chatId,
-          `🛑 *STOP LOSS HIT for ${symbol}*\nLTP: ₹${ltp} | P&L: *₹${pnl}*`,
+          `🛑 *STOP LOSS HIT for ${symbol} (${trade.side})*\nLTP: ₹${ltp} | P&L: *₹${pnl}*`,
           { parse_mode: 'Markdown' }
         );
         userTrades.delete(symbol);
