@@ -148,9 +148,43 @@ async function cancelOrder(orderId) {
   return { orderId, status: 'CANCELLED' };
 }
 
+/**
+ * Squares off an open intraday (MIS) position at market price.
+ */
+async function squareOffIntradayOrder({ symbol, side, qty }) {
+  const exitSide = side === 'SELL' ? 'BUY' : 'SELL';
+  const token = await loginAngelOne();
+  const { tradingsymbol, symboltoken } = await lookupSymbolToken(symbol);
+
+  const res = await axios.post(
+    `${BASE_URL}/rest/secure/angelbroking/order/v1/placeOrder`,
+    {
+      variety: 'NORMAL',
+      tradingsymbol,
+      symboltoken,
+      transactiontype: exitSide,
+      exchange: 'NSE',
+      ordertype: 'MARKET',
+      producttype: 'INTRADAY',
+      duration: 'DAY',
+      price: '0',
+      squareoff: '0',
+      stoploss: '0',
+      quantity: String(qty),
+    },
+    { headers: getHeaders(token), timeout: 10000 }
+  );
+
+  if (!res.data?.status || !res.data?.data?.orderid) {
+    throw new Error(res.data?.message || 'Square-off order failed');
+  }
+  return { orderId: res.data.data.orderid, exitSide };
+}
+
 module.exports = {
   isConfigured,
   loginAngelOne,
   placeIntradayOrder,
   cancelOrder,
+  squareOffIntradayOrder,
 };
