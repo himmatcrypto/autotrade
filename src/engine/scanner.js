@@ -6,54 +6,67 @@ const { fetchLatestNews } = require('../data/news');
 const { calculateTradePlan } = require('./risk');
 
 /**
- * Scores a stock for intraday momentum & breakout potential.
+ * Scores a stock for intraday BUY or SELL momentum & breakout potential.
  * @param {object} y Yahoo Finance data
  */
 function scoreTechnicals(y) {
-  let score = 0;
-  const reasons = [];
-
   if (y.lastPrice > config.capitalInr) {
-    return { score: -999, reasons: ['Price exceeds ₹10,000 capital'] };
+    return { side: 'BUY', score: -999, reasons: ['Price exceeds ₹10,000 capital'] };
   }
 
-  // Volume surge
+  let buyScore = 0;
+  const buyReasons = [];
+  let sellScore = 0;
+  const sellReasons = [];
+
+  // Volume surge (applies to both BUY and SELL)
   if (y.volumeRatio >= 2.0) {
-    score += 30;
-    reasons.push(`High volume surge (${y.volumeRatio}x avg)`);
+    buyScore += 30;
+    sellScore += 30;
+    buyReasons.push(`High volume surge (${y.volumeRatio}x avg)`);
+    sellReasons.push(`High volume surge (${y.volumeRatio}x avg)`);
   } else if (y.volumeRatio >= 1.3) {
-    score += 15;
-    reasons.push(`Above-avg volume (${y.volumeRatio}x)`);
+    buyScore += 15;
+    sellScore += 15;
+    buyReasons.push(`Above-avg volume (${y.volumeRatio}x)`);
+    sellReasons.push(`Above-avg volume (${y.volumeRatio}x)`);
   }
 
-  // EMA 9 > EMA 21 bullish crossover / trend
+  // EMA 9 vs EMA 21
   if (y.ema9 && y.ema21) {
     if (y.ema9 > y.ema21 && y.lastPrice > y.ema9) {
-      score += 25;
-      reasons.push('Bullish EMA9 > EMA21 & price above EMA9');
+      buyScore += 25;
+      buyReasons.push('Bullish EMA9 > EMA21 & price above EMA9');
     } else if (y.ema9 < y.ema21 && y.lastPrice < y.ema9) {
-      score -= 10;
+      sellScore += 25;
+      sellReasons.push('Bearish EMA9 < EMA21 & price below EMA9');
     }
   }
 
-  // RSI sweet spot for intraday momentum (55-72)
+  // RSI sweet spot
   if (y.rsi14 !== null) {
     if (y.rsi14 >= 55 && y.rsi14 <= 72) {
-      score += 20;
-      reasons.push(`Strong RSI(14): ${y.rsi14}`);
-    } else if (y.rsi14 > 75) {
-      score -= 10;
-      reasons.push(`Overbought RSI(14): ${y.rsi14}`);
+      buyScore += 20;
+      buyReasons.push(`Strong RSI(14): ${y.rsi14}`);
+    } else if (y.rsi14 >= 28 && y.rsi14 <= 45) {
+      sellScore += 20;
+      sellReasons.push(`Bearish RSI(14): ${y.rsi14}`);
     }
   }
 
   // Intraday price momentum
   if (y.changePct >= 1.0 && y.changePct <= 5.0) {
-    score += 20;
-    reasons.push(`Positive momentum (+${y.changePct}%)`);
+    buyScore += 20;
+    buyReasons.push(`Positive momentum (+${y.changePct}%)`);
+  } else if (y.changePct <= -1.0 && y.changePct >= -5.0) {
+    sellScore += 20;
+    sellReasons.push(`Negative momentum (${y.changePct}%)`);
   }
 
-  return { score, reasons };
+  if (sellScore > buyScore) {
+    return { side: 'SELL', score: sellScore, reasons: sellReasons };
+  }
+  return { side: 'BUY', score: buyScore, reasons: buyReasons };
 }
 
 /**
@@ -72,9 +85,9 @@ async function scanNseTop500(onProgress) {
 
     for (const y of batchData) {
       if (!y) continue;
-      const { score, reasons } = scoreTechnicals(y);
+      const { side, score, reasons } = scoreTechnicals(y);
       if (score > 20) {
-        results.push({ ...y, score, reasons });
+        results.push({ ...y, side, score, reasons });
       }
     }
 
@@ -97,11 +110,13 @@ async function scanNseTop500(onProgress) {
       ]);
 
       const entryPrice = nse?.lastPrice || google?.lastPrice || item.lastPrice;
-      const plan = calculateTradePlan(entryPrice, 'BUY');
+      const plan = calculateTradePlan(entryPrice, item.side);
+      const newsBoost = item.side === 'BUY' ? news.sentimentScore * 5 : -news.sentimentScore * 5;
 
       return {
         symbol: item.symbol,
-        score: item.score + news.sentimentScore * 5,
+        side: item.side,
+        score: item.score + newsBoost,
         reasons: item.reasons,
         yahoo: item,
         nse,
@@ -137,8 +152,8 @@ async function analyzeSingleStock(symbol) {
   }
 
   const entryPrice = nse?.lastPrice || google?.lastPrice || yahoo?.lastPrice;
-  const plan = calculateTradePlan(entryPrice, 'BUY');
-  const tech = yahoo ? scoreTechnicals(yahoo) : { score: 0, reasons: [] };
+  const tech = yahoo ? scoreTechnicals(yahoo) : { side: 'BUY', score: 0, reasons: [] };
+  const plan = calculateTradePlan(entryPrice, tech.side);
 
   return {
     symbol: cleanSym,
