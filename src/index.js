@@ -226,6 +226,16 @@ bot.on('callback_query', async (query) => {
       return bot.sendMessage(chatId, `ℹ️ ${symbol} LTP ₹${ltp} has not crossed the next Trailing SL milestone yet. Current SL: ₹${trade.stopLoss}`);
     }
 
+    if (action === 'ANALYZE') {
+      const symbol = parts[1];
+      const data = await analyzeSingleStock(symbol);
+      if (!data) {
+        return bot.sendMessage(chatId, `❌ Could not fetch live analysis for ${symbol}.`);
+      }
+      const fakePick = { ...data, score: data.reasons.length * 20 + data.news.sentimentScore * 5 };
+      return bot.sendMessage(chatId, formatPickMessage(fakePick, 0), { parse_mode: 'Markdown' });
+    }
+
     if (action === 'TRACK') {
       const [, symbol, entryStr, side = 'BUY'] = parts;
       const entryPrice = Number(entryStr);
@@ -338,7 +348,10 @@ bot.onText(/\/positions|\/orders/, async (msg) => {
       `• *${trade.symbol}* (${trade.side}) | Qty: ${trade.qty} | LTP: ₹${ltp} (${pnlPct.toFixed(2)}%) | P&L: ₹${pnl.toFixed(2)} | SL: ₹${trade.stopLoss} | TP: ₹${trade.target}`
     );
 
-    const row = [{ text: `🔄 Trail SL (${trade.symbol})`, callback_data: `TRAIL|${trade.symbol}` }];
+    const row = [
+      { text: `🔎 Analyze (${trade.symbol})`, callback_data: `ANALYZE|${trade.symbol}` },
+      { text: `🔄 Trail SL (${trade.symbol})`, callback_data: `TRAIL|${trade.symbol}` },
+    ];
     if (trade.orderId) {
       row.push({ text: `❌ Cancel (${trade.symbol})`, callback_data: `CANCEL|${trade.orderId}` });
     }
