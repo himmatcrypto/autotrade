@@ -166,9 +166,9 @@ bot.on('callback_query', async (query) => {
         return bot.sendMessage(chatId, `⚠️ Daily exposure limit reached: Max ₹${config.maxDailyExposureInr} total exposure/day.`);
       }
 
-      await bot.sendMessage(chatId, `⏳ Placing ${side} order for ${symbol} (${qty} qty | ₹${orderExposure.toFixed(0)} MIS exposure) on Angel One...`);
+      await bot.sendMessage(chatId, `⏳ Placing LIMIT MIS ${side} order for ${symbol} (${qty} qty @ ₹${entryPrice} | ₹${orderExposure.toFixed(0)} exposure) on Angel One...`);
 
-      const order = await angelone.placeIntradayOrder({ symbol, side, qty });
+      const order = await angelone.placeIntradayOrder({ symbol, side, qty, price: entryPrice });
       counter.count += 1;
       counter.exposure = (counter.exposure || 0) + orderExposure;
       dailyTradeCount.set(chatId, counter);
