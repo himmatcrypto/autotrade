@@ -432,4 +432,37 @@ setInterval(async () => {
   }
 }, 30000);
 
+// Live 1-Minute Sentiment Scanner & 3-Minute Continue/Stop Advisor
+const lastAdviceSent = new Map();
+setInterval(async () => {
+  const now = Date.now();
+  for (const [chatId, userTrades] of trackedTrades.entries()) {
+    for (const [symbol, trade] of userTrades.entries()) {
+      const [y, news] = await Promise.all([
+        fetchYahooData(symbol),
+        fetchLatestNews(symbol, 3),
+      ]);
+      if (!y) continue;
+
+      const isBuy = trade.side !== 'SELL';
+      const ltp = y.lastPrice;
+      const sentimentAgainst = isBuy ? news.sentimentScore < 0 : news.sentimentScore > 0;
+      const trendAgainst = isBuy ? ltp < trade.entryPrice * 0.99 : ltp > trade.entryPrice * 1.01;
+      const shouldStop = sentimentAgainst && trendAgainst;
+
+      const key = `${chatId}:${symbol}`;
+      const lastSent = lastAdviceSent.get(key) || 0;
+      if (now - lastSent >= 3 * 60 * 1000) {
+        lastAdviceSent.set(key, now);
+        const advice = shouldStop ? '⚠️ STOP / EXIT RECOMMENDED' : '✅ CONTINUE TRADE';
+        bot.sendMessage(
+          chatId,
+          `📡 *3-Min Live Sentiment Update — ${symbol} (${trade.side})*\n• LTP: ₹${ltp} | News: ${news.sentimentLabel} (${news.sentimentScore})\n• Advice: *${advice}*`,
+          { parse_mode: 'Markdown' }
+        );
+      }
+    }
+  }
+}, 60000);
+
 console.log('🤖 NSE Intraday Telegram Bot is running...');
