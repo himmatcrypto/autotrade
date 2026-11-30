@@ -96,7 +96,7 @@ async function placeIntradayOrder({ symbol, side = 'BUY', qty }) {
     transactiontype: side,
     exchange: 'NSE',
     ordertype: 'MARKET',
-    producttype: 'DELIVERY',
+    producttype: 'INTRADAY',
     duration: 'DAY',
     price: '0',
     squareoff: '0',
