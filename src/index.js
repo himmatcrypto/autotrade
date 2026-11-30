@@ -392,19 +392,27 @@ setInterval(async () => {
       const slHit = isBuy ? ltp <= trade.stopLoss : ltp >= trade.stopLoss;
       const pnl = ((isBuy ? ltp - trade.entryPrice : trade.entryPrice - ltp) * trade.qty).toFixed(2);
 
-      if (targetHit) {
-        bot.sendMessage(
-          chatId,
-          `🎉 *TARGET HIT for ${symbol} (${trade.side})!*\nLTP: ₹${ltp} | Profit: *₹${pnl}* (+${config.targetPct}%)`,
-          { parse_mode: 'Markdown' }
-        );
-        userTrades.delete(symbol);
-      } else if (slHit) {
-        bot.sendMessage(
-          chatId,
-          `🛑 *STOP LOSS HIT for ${symbol} (${trade.side})*\nLTP: ₹${ltp} | P&L: *₹${pnl}*`,
-          { parse_mode: 'Markdown' }
-        );
+      if (targetHit || slHit) {
+        const label = targetHit ? `🎉 TARGET HIT (+${config.targetPct}%)` : `🛑 STOP LOSS HIT`;
+        if (trade.orderId) {
+          try {
+            const exit = await angelone.squareOffIntradayOrder({ symbol, side: trade.side, qty: trade.qty });
+            bot.sendMessage(
+              chatId,
+              `${label} for ${symbol} (${trade.side})!\nLTP: ₹${ltp} | P&L: ₹${pnl}\n✅ Auto-squared off on Angel One (Order ID: ${exit.orderId})`
+            );
+          } catch (err) {
+            bot.sendMessage(
+              chatId,
+              `${label} for ${symbol} (${trade.side})!\nLTP: ₹${ltp} | P&L: ₹${pnl}\n⚠️ Auto square-off failed: ${err.message}`
+            );
+          }
+        } else {
+          bot.sendMessage(
+            chatId,
+            `${label} for ${symbol} (${trade.side})!\nLTP: ₹${ltp} | P&L: ₹${pnl}`
+          );
+        }
         userTrades.delete(symbol);
       }
     }
