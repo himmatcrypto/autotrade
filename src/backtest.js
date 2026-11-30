@@ -46,7 +46,7 @@ function calcRSIArray(closes, period = 14) {
 
 async function fetchHistory(symbol) {
   try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol + '.NS')}?range=3mo&interval=1d`;
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol + '.NS')}?range=6mo&interval=1d`;
     const res = await axios.get(url, { headers: YAHOO_HEADERS, timeout: 6000 });
     const result = res.data?.chart?.result?.[0];
     if (!result) return null;
@@ -81,30 +81,36 @@ async function fetchHistory(symbol) {
   }
 }
 
-function simulateDayTrade(bar) {
+function simulateDayTrade(bar, side = 'BUY') {
   const entry = bar.open;
-  if (entry > 10000) return null;
+  if (entry > 50000) return null;
 
-  const plan = calculateTradePlan(entry, 'BUY');
-  if (plan.qty <= 0) return null;
+  const qty = Math.floor(50000 / entry); // 5x MIS on ₹10,000 cash
+  if (qty <= 0) return null;
 
-  let sl = plan.stopLoss;
-  const target = plan.target;
+  const isBuy = side === 'BUY';
+  let sl = Number((isBuy ? entry * 0.98 : entry * 1.02).toFixed(2));
+  const target = Number((isBuy ? entry * 1.10 : entry * 0.90).toFixed(2));
 
-  if (bar.low <= sl) {
-    return { entry, exit: sl, qty: plan.qty, pnl: (sl - entry) * plan.qty, reason: 'SL Hit (-2%)' };
+  if (isBuy ? bar.low <= sl : bar.high >= sl) {
+    const pnl = (isBuy ? sl - entry : entry - sl) * qty;
+    return { side, entry, exit: sl, qty, pnl, reason: 'SL Hit (-2%)' };
   }
-  if (bar.high >= target) {
-    return { entry, exit: target, qty: plan.qty, pnl: (target - entry) * plan.qty, reason: 'Target Hit (+4%)' };
-  }
-
-  const trailedSl = computeTrailingStop(entry, sl, bar.high, 'BUY');
-  if (trailedSl > sl && bar.close <= trailedSl) {
-    return { entry, exit: trailedSl, qty: plan.qty, pnl: (trailedSl - entry) * plan.qty, reason: 'Trailing SL' };
+  if (isBuy ? bar.high >= target : bar.low <= target) {
+    const pnl = (isBuy ? target - entry : entry - target) * qty;
+    return { side, entry, exit: target, qty, pnl, reason: 'Target Hit (+10%)' };
   }
 
-  const pnl = (bar.close - entry) * plan.qty;
-  return { entry, exit: bar.close, qty: plan.qty, pnl, reason: 'EOD Close' };
+  const peak = isBuy ? bar.high : bar.low;
+  const trailedSl = computeTrailingStop(entry, sl, peak, side);
+  const trailedHit = isBuy ? (trailedSl > sl && bar.close <= trailedSl) : (trailedSl < sl && bar.close >= trailedSl);
+  if (trailedHit) {
+    const pnl = (isBuy ? trailedSl - entry : entry - trailedSl) * qty;
+    return { side, entry, exit: trailedSl, qty, pnl, reason: 'Trailing SL' };
+  }
+
+  const pnl = (isBuy ? bar.close - entry : entry - bar.close) * qty;
+  return { side, entry, exit: bar.close, qty, pnl, reason: 'EOD Close' };
 }
 
 async function runBacktest() {
@@ -117,9 +123,9 @@ async function runBacktest() {
     process.exit(1);
   }
 
-  // Collect all unique dates from the last 20 trading days
+  // Collect all unique dates from the last ~80 trading days (4 months)
   const allDates = [...new Set(histories.flatMap((h) => h.bars.map((b) => b.date)))].sort();
-  const testDates = allDates.slice(-20);
+  const testDates = allDates.slice(-80);
 
   let totalPnl = 0;
   let wins = 0;
@@ -147,14 +153,20 @@ async function runBacktest() {
         h.bars.slice(prevIdx - 20, prevIdx).reduce((s, b) => s + b.volume, 0) / 20;
       const volRatio = avgVol > 0 ? prevBar.volume / avgVol : 1;
 
-      let score = 0;
-      if (volRatio >= 1.3) score += 15;
-      if (volRatio >= 2.0) score += 15;
-      if (ema9 > ema21 && prevBar.close > ema9) score += 25;
-      if (rsi >= 55 && rsi <= 72) score += 20;
+      let buyScore = 0;
+      let sellScore = 0;
+      if (volRatio >= 1.3) { buyScore += 15; sellScore += 15; }
+      if (volRatio >= 2.0) { buyScore += 15; sellScore += 15; }
+      if (ema9 > ema21 && prevBar.close > ema9) buyScore += 25;
+      else if (ema9 < ema21 && prevBar.close < ema9) sellScore += 25;
+      if (rsi >= 55 && rsi <= 72) buyScore += 20;
+      else if (rsi >= 28 && rsi <= 45) sellScore += 20;
+
+      const side = sellScore > buyScore ? 'SELL' : 'BUY';
+      const score = Math.max(buyScore, sellScore);
 
       if (score >= 40) {
-        candidates.push({ symbol: h.symbol, score, bar: h.bars[idx] });
+        candidates.push({ symbol: h.symbol, side, score, bar: h.bars[idx] });
       }
     }
 
@@ -168,7 +180,7 @@ async function runBacktest() {
 
     let dayGrossPnl = 0;
     for (const pick of dayPicks) {
-      const res = simulateDayTrade(pick.bar);
+      const res = simulateDayTrade(pick.bar, pick.side);
       if (!res) continue;
 
       trades++;
@@ -176,7 +188,7 @@ async function runBacktest() {
       totalPnl += res.pnl;
       if (res.pnl > 0) wins++;
 
-      const symPad = pick.symbol.padEnd(10, ' ');
+      const symPad = `${pick.symbol}(${res.side[0]})`.padEnd(12, ' ');
       const entPad = res.entry.toFixed(2).padStart(8, ' ');
       const extPad = res.exit.toFixed(2).padStart(8, ' ');
       const qtyPad = String(res.qty).padStart(3, ' ');
