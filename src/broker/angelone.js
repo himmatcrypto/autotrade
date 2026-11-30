@@ -83,11 +83,15 @@ async function lookupSymbolToken(symbol) {
 }
 
 /**
- * Places an intraday (MIS) market order on Angel One.
+ * Places an intraday (MIS) LIMIT order on Angel One.
  */
-async function placeIntradayOrder({ symbol, side = 'BUY', qty }) {
+async function placeIntradayOrder({ symbol, side = 'BUY', qty, price }) {
   const token = await loginAngelOne();
   const { tradingsymbol, symboltoken } = await lookupSymbolToken(symbol);
+  const limitPrice = Number(price);
+  if (!limitPrice || Number.isNaN(limitPrice)) {
+    throw new Error('Valid limit price is required for LIMIT order');
+  }
 
   const payload = {
     variety: 'NORMAL',
@@ -95,10 +99,10 @@ async function placeIntradayOrder({ symbol, side = 'BUY', qty }) {
     symboltoken,
     transactiontype: side,
     exchange: 'NSE',
-    ordertype: 'MARKET',
+    ordertype: 'LIMIT',
     producttype: 'INTRADAY',
     duration: 'DAY',
-    price: '0',
+    price: String(limitPrice),
     squareoff: '0',
     stoploss: '0',
     quantity: String(qty),
