@@ -152,19 +152,25 @@ bot.on('callback_query', async (query) => {
       const side = action;
 
       const today = getTodayStr();
-      const counter = dailyTradeCount.get(chatId) || { date: today, count: 0 };
+      const counter = dailyTradeCount.get(chatId) || { date: today, count: 0, exposure: 0 };
       if (counter.date !== today) {
         counter.date = today;
         counter.count = 0;
+        counter.exposure = 0;
       }
       if (counter.count >= config.maxTradesPerDay) {
         return bot.sendMessage(chatId, `⚠️ Daily limit reached: Max ${config.maxTradesPerDay} trades/day.`);
       }
+      const orderExposure = qty * entryPrice;
+      if ((counter.exposure || 0) + orderExposure > config.maxDailyExposureInr) {
+        return bot.sendMessage(chatId, `⚠️ Daily exposure limit reached: Max ₹${config.maxDailyExposureInr} total exposure/day.`);
+      }
 
-      await bot.sendMessage(chatId, `⏳ Placing ${side} order for ${symbol} (${qty} qty) on Angel One...`);
+      await bot.sendMessage(chatId, `⏳ Placing ${side} order for ${symbol} (${qty} qty | ₹${orderExposure.toFixed(0)} MIS exposure) on Angel One...`);
 
       const order = await angelone.placeIntradayOrder({ symbol, side, qty });
       counter.count += 1;
+      counter.exposure = (counter.exposure || 0) + orderExposure;
       dailyTradeCount.set(chatId, counter);
 
       const plan = calculateTradePlan(entryPrice, side);
