@@ -109,17 +109,28 @@ async function scanNseTop500(onProgress) {
         fetchLatestNews(item.symbol, 3),
       ]);
 
-      const entryPrice = nse?.lastPrice || google?.lastPrice || item.lastPrice;
+      const ltp = nse?.lastPrice || google?.lastPrice || item.lastPrice;
       const vwap = nse?.vwap || null;
+
+      // Optimal Limit Entry Price (0.05 NSE tick) for highest profit probability
+      const supportRef = vwap || item.ema9 || ltp;
+      let entryPrice = ltp;
+      if (item.side === 'BUY') {
+        const pullback = Math.max(ltp * 0.996, Math.min(ltp, supportRef));
+        entryPrice = Math.round(pullback * 20) / 20;
+      } else {
+        const bounce = Math.min(ltp * 1.004, Math.max(ltp, supportRef));
+        entryPrice = Math.round(bounce * 20) / 20;
+      }
 
       // Institutional VWAP & Cross-Source Confirmation
       let instScore = 0;
-      const instReasons = [...item.reasons];
+      const instReasons = [...item.reasons, `Optimal Limit: ₹${entryPrice} (LTP ₹${ltp})`];
       if (vwap) {
-        if (item.side === 'BUY' && entryPrice > vwap) {
+        if (item.side === 'BUY' && ltp > vwap) {
           instScore += 20;
           instReasons.push(`Above NSE VWAP (₹${vwap})`);
-        } else if (item.side === 'SELL' && entryPrice < vwap) {
+        } else if (item.side === 'SELL' && ltp < vwap) {
           instScore += 20;
           instReasons.push(`Below NSE VWAP (₹${vwap})`);
         }
