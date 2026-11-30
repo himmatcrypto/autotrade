@@ -3,6 +3,7 @@ require('dotenv').config();
 module.exports = {
   telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
   capitalInr: Number(process.env.CAPITAL_INR) || 50000,
+  maxDailyExposureInr: Number(process.env.MAX_DAILY_EXPOSURE_INR) || 250000,
   stopLossPct: Number(process.env.STOP_LOSS_PCT) || 2,
   targetPct: Number(process.env.TARGET_PCT) || 10,
   trailingStepPct: Number(process.env.TRAILING_STEP_PCT) || 1.0,
