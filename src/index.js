@@ -134,31 +134,35 @@ bot.onText(/\/cancel\s+([A-Za-z0-9_-]+)/, async (msg, match) => {
   }
 });
 
-// Handle One-Click BUY, Track, and Cancel inline buttons
+// Handle One-Click BUY, SELL, Track, and Cancel inline buttons
 bot.on('callback_query', async (query) => {
-  const chatId = query.message.chat.id;
+  const chatId = query.message?.chat?.id;
+  if (!chatId) return;
+
   const parts = (query.data || '').split('|');
   const action = parts[0];
 
-  await bot.answerCallbackQuery(query.id);
+  await bot.answerCallbackQuery(query.id).catch(() => {});
 
-  if (action === 'BUY' || action === 'SELL') {
-    const [, symbol, qtyStr, entryStr] = parts;
-    const qty = Number(qtyStr);
-    const entryPrice = Number(entryStr);
-    const side = action;
+  try {
+    if (action === 'BUY' || action === 'SELL') {
+      const [, symbol, qtyStr, entryStr] = parts;
+      const qty = Number(qtyStr);
+      const entryPrice = Number(entryStr);
+      const side = action;
 
-    const today = getTodayStr();
-    const counter = dailyTradeCount.get(chatId) || { date: today, count: 0 };
-    if (counter.date !== today) {
-      counter.date = today;
-      counter.count = 0;
-    }
-    if (counter.count >= config.maxTradesPerDay) {
-      return bot.sendMessage(chatId, `⚠️ Daily limit reached: Max *${config.maxTradesPerDay} trades/day*.`, { parse_mode: 'Markdown' });
-    }
+      const today = getTodayStr();
+      const counter = dailyTradeCount.get(chatId) || { date: today, count: 0 };
+      if (counter.date !== today) {
+        counter.date = today;
+        counter.count = 0;
+      }
+      if (counter.count >= config.maxTradesPerDay) {
+        return bot.sendMessage(chatId, `⚠️ Daily limit reached: Max ${config.maxTradesPerDay} trades/day.`);
+      }
 
-    try {
+      await bot.sendMessage(chatId, `⏳ Placing ${side} order for ${symbol} (${qty} qty) on Angel One...`);
+
       const order = await angelone.placeIntradayOrder({ symbol, side, qty });
       counter.count += 1;
       dailyTradeCount.set(chatId, counter);
@@ -177,9 +181,8 @@ bot.on('callback_query', async (query) => {
 
       return bot.sendMessage(
         chatId,
-        `✅ *Angel One ${side} Order Placed!*\n• Symbol: *${order.tradingsymbol}* | Qty: *${order.qty}*\n• Order ID: \`${order.orderId}\`\n• SL: ₹${plan.stopLoss} | Target: ₹${plan.target}\n• Trailing SL is now *ACTIVE*.`,
+        `✅ Angel One ${side} Order Placed!\n• Symbol: ${order.tradingsymbol} | Qty: ${order.qty}\n• Order ID: ${order.orderId}\n• SL: ₹${plan.stopLoss} | Target: ₹${plan.target}\n• Trailing SL is now ACTIVE.`,
         {
-          parse_mode: 'Markdown',
           reply_markup: {
             inline_keyboard: [[
               { text: `❌ Cancel Order (${order.orderId})`, callback_data: `CANCEL|${order.orderId}` },
@@ -187,40 +190,36 @@ bot.on('callback_query', async (query) => {
           },
         }
       );
-    } catch (err) {
-      return bot.sendMessage(chatId, `❌ Angel One Order Failed: ${err.message}`);
     }
-  }
 
-  if (action === 'CANCEL') {
-    const orderId = parts[1];
-    try {
+    if (action === 'CANCEL') {
+      const orderId = parts[1];
       await angelone.cancelOrder(orderId);
-      return bot.sendMessage(chatId, `✅ Order *${orderId}* cancelled on Angel One.`, { parse_mode: 'Markdown' });
-    } catch (err) {
-      return bot.sendMessage(chatId, `❌ Cancel failed: ${err.message}`);
+      return bot.sendMessage(chatId, `✅ Order ${orderId} cancelled on Angel One.`);
     }
-  }
 
-  if (action === 'TRACK') {
-    const [, symbol, entryStr, side = 'BUY'] = parts;
-    const entryPrice = Number(entryStr);
-    const plan = calculateTradePlan(entryPrice, side);
-    if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
-    trackedTrades.get(chatId).set(symbol, {
-      symbol,
-      entryPrice,
-      qty: plan.qty,
-      stopLoss: plan.stopLoss,
-      target: plan.target,
-      peakPrice: entryPrice,
-      side,
-    });
-    return bot.sendMessage(
-      chatId,
-      `🎯 *Tracking ${symbol} (${side})* (Entry: ₹${entryPrice} | SL: ₹${plan.stopLoss} | Target: ₹${plan.target})`,
-      { parse_mode: 'Markdown' }
-    );
+    if (action === 'TRACK') {
+      const [, symbol, entryStr, side = 'BUY'] = parts;
+      const entryPrice = Number(entryStr);
+      const plan = calculateTradePlan(entryPrice, side);
+      if (!trackedTrades.has(chatId)) trackedTrades.set(chatId, new Map());
+      trackedTrades.get(chatId).set(symbol, {
+        symbol,
+        entryPrice,
+        qty: plan.qty,
+        stopLoss: plan.stopLoss,
+        target: plan.target,
+        peakPrice: entryPrice,
+        side,
+      });
+      return bot.sendMessage(
+        chatId,
+        `🎯 Tracking ${symbol} (${side}) | Entry: ₹${entryPrice} | SL: ₹${plan.stopLoss} | Target: ₹${plan.target}`
+      );
+    }
+  } catch (err) {
+    console.error('Callback error:', err);
+    return bot.sendMessage(chatId, `❌ Action failed: ${err.message}`);
   }
 });
 
