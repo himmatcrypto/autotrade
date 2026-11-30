@@ -4,7 +4,7 @@ module.exports = {
   telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
   capitalInr: Number(process.env.CAPITAL_INR) || 10000,
   stopLossPct: Number(process.env.STOP_LOSS_PCT) || 2,
-  targetPct: Number(process.env.TARGET_PCT) || 4,
+  targetPct: Number(process.env.TARGET_PCT) || 10,
   trailingStepPct: Number(process.env.TRAILING_STEP_PCT) || 1.0,
   maxScanStocks: Number(process.env.MAX_SCAN_STOCKS) || 500,
   scanConcurrency: Number(process.env.SCAN_CONCURRENCY) || 10,
