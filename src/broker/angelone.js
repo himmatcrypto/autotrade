@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { authenticator } = require('otplib');
+const { generateSync } = require('otplib');
 const config = require('../config');
 
 const BASE_URL = 'https://apiconnect.angelone.in';
@@ -40,7 +40,7 @@ async function loginAngelOne() {
     return jwtToken;
   }
 
-  const totp = authenticator.generate(config.angel.totpSecret);
+  const totp = generateSync({ secret: config.angel.totpSecret });
   const res = await axios.post(
     `${BASE_URL}/rest/auth/angelbroking/user/v1/loginByPassword`,
     {
